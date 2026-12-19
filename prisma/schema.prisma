@@ -1,0 +1,716 @@
+// Prisma Schema for Avaialable.com Platform
+// Database: PostgreSQL
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================================================
+// ENUMS
+// ============================================================================
+
+enum Role {
+  SUPER_ADMIN
+  ADMIN
+  STAFF
+  CUSTOMER
+}
+
+enum UserStatus {
+  ACTIVE
+  SUSPENDED
+  DELETED
+}
+
+enum TokenType {
+  EMAIL_VERIFY
+  PASSWORD_RESET
+}
+
+enum BillingInterval {
+  MONTHLY
+  YEARLY
+}
+
+enum Currency {
+  INR
+  USD
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED_INR
+  FIXED_USD
+}
+
+enum SubscriptionStatus {
+  TRIALING
+  ACTIVE
+  PAST_DUE
+  PAUSED
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentProvider {
+  RAZORPAY
+  STRIPE
+  MANUAL
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  REFUNDED
+  PARTIALLY_REFUNDED
+}
+
+enum WebhookStatus {
+  PROCESSED
+  FAILED
+}
+
+enum InvoiceType {
+  SUBSCRIPTION
+  AGENCY
+}
+
+enum InvoiceStatus {
+  DRAFT
+  ISSUED
+  PAID
+  VOID
+  OVERDUE
+}
+
+enum LeadStatus {
+  NEW
+  CONTACTED
+  PROPOSAL
+  WON
+  LOST
+}
+
+enum QuoteStatus {
+  DRAFT
+  SENT
+  ACCEPTED
+  REJECTED
+  EXPIRED
+}
+
+enum ProjectStatus {
+  DISCOVERY
+  IN_PROGRESS
+  REVIEW
+  COMPLETED
+  ON_HOLD
+}
+
+enum MilestoneStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  PAID
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  WAITING_ON_CUSTOMER
+  RESOLVED
+  CLOSED
+}
+
+enum TicketPriority {
+  LOW
+  MEDIUM
+  HIGH
+  URGENT
+}
+
+enum EmailStatus {
+  QUEUED
+  SENT
+  FAILED
+}
+
+// ============================================================================
+// 1. AUTH, USERS, RBAC & SESSIONS
+// ============================================================================
+
+model User {
+  id                         String     @id @default(cuid())
+  email                      String     @unique
+  emailVerifiedAt            DateTime?
+  passwordHash               String?    // Argon2id hash (nullable for OAuth-only)
+  googleId                   String?    @unique
+  name                       String
+  phoneEncrypted             String?    // AES-256-GCM encrypted
+  companyName                String?
+  gstinEncrypted             String?    // AES-256-GCM encrypted
+  billingAddressEncrypted    String?    // AES-256-GCM encrypted JSON
+  role                       Role       @default(CUSTOMER)
+  status                     UserStatus @default(ACTIVE)
+
+  // TOTP 2FA (mandatory for ADMIN, SUPER_ADMIN, STAFF)
+  totpEnabled                Boolean    @default(false)
+  totpSecretEncrypted        String?    // AES-256-GCM encrypted
+
+  // Brute-force protection
+  failedLoginAttempts        Int        @default(0)
+  lastFailedLoginAt          DateTime?
+  lockedUntil                DateTime?
+  lastLoginAt                DateTime?
+  deletedAt                  DateTime?
+  createdAt                  DateTime   @default(now())
+  updatedAt                  DateTime   @updatedAt
+
+  // Relations
+  staffPermission            StaffPermission?
+  sessions                   Session[]
+  verificationTokens         VerificationToken[]
+  totpBackupCodes            TotpBackupCode[]
+  trustedDevices             TrustedDevice[]
+  subscriptions              Subscription[]
+  payments                   Payment[]
+  invoices                   Invoice[]
+  assignedLeads              Lead[]              @relation("StaffAssignedLeads")
+  customerQuotes             Quote[]             @relation("CustomerQuotes")
+  createdQuotes              Quote[]             @relation("CreatedQuotes")
+  customerProjects           AgencyProject[]     @relation("CustomerProjects")
+  assignedProjects           AgencyProject[]     @relation("StaffAssignedProjects")
+  uploadedFiles              ProjectFile[]
+  customerTickets            SupportTicket[]     @relation("CustomerTickets")
+  assignedTickets            SupportTicket[]     @relation("StaffAssignedTickets")
+  ticketMessages             TicketMessage[]
+  notifications              Notification[]
+  emailLogs                  EmailLog[]
+  actorAuditLogs             AuditLog[]          @relation("AuditActor")
+  impersonatedAuditLogs      AuditLog[]          @relation("AuditImpersonator")
+  dataExportRequests         DataExportRequest[]
+
+  @@index([role, status])
+  @@index([createdAt])
+}
+
+model StaffPermission {
+  id          String   @id @default(cuid())
+  userId      String   @unique
+  permissions String[] // e.g. ["leads:read", "leads:write", "tickets:read", "projects:write"]
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model Session {
+  id               String    @id @default(cuid())
+  userId           String
+  familyId         String
+  refreshTokenHash String    @unique
+  isReused         Boolean   @default(false)
+  reusedAt         DateTime?
+  deviceHash       String?
+  userAgent        String?
+  ipAddress        String?
+  deviceLabel      String?
+  impersonatedById String?
+  lastUsedAt       DateTime  @default(now())
+  expiresAt        DateTime
+  revokedAt        DateTime?
+  createdAt        DateTime  @default(now())
+
+  user             User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([familyId])
+  @@index([expiresAt])
+}
+
+model TotpBackupCode {
+  id        String    @id @default(cuid())
+  userId    String
+  codeHash  String
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, usedAt])
+}
+
+model TrustedDevice {
+  id          String   @id @default(cuid())
+  userId      String
+  deviceHash  String
+  deviceLabel String?
+  ipAddress   String?
+  userAgent   String?
+  firstSeenAt DateTime @default(now())
+  lastSeenAt  DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([userId, deviceHash])
+}
+
+model VerificationToken {
+  id        String    @id @default(cuid())
+  userId    String
+  tokenHash String    @unique
+  type      TokenType
+  expiresAt DateTime
+  usedAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, type])
+}
+
+model DataExportRequest {
+  id        String    @id @default(cuid())
+  userId    String
+  status    String    @default("COMPLETED")
+  payload   Json?
+  expiresAt DateTime
+  createdAt DateTime  @default(now())
+
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ============================================================================
+// 2. MULTI-PRODUCT CATALOG, PLANS & COUPONS
+// ============================================================================
+
+model Product {
+  id          String   @id @default(cuid())
+  slug        String   @unique // e.g., "daawat-cloud", "hotel-pms"
+  name        String
+  tagline     String
+  description String
+  appUrl      String?  // Launch/access URL for subscribed customers
+  isActive    Boolean  @default(true)
+  sortOrder   Int      @default(0)
+  metadata    Json?    // Extensible config without code changes
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  plans         Plan[]
+  subscriptions Subscription[]
+  tickets       SupportTicket[]
+}
+
+model Plan {
+  id             String          @id @default(cuid())
+  productId      String
+  slug           String
+  name           String
+  description    String?
+  priceInr       Int             // Amount in paise (e.g., 199900 = ₹1,999)
+  priceUsd       Int             // Amount in cents (e.g., 2900 = $29)
+  interval       BillingInterval
+  trialDays      Int             @default(0)
+  features       Json            // { items: string[], limits: Record<string, number | boolean> }
+  razorpayPlanId String?
+  stripePriceId  String?
+  isActive       Boolean         @default(true)
+  sortOrder      Int             @default(0)
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  product       Product        @relation(fields: [productId], references: [id], onDelete: Cascade)
+  subscriptions Subscription[]
+
+  @@unique([productId, slug])
+  @@index([productId, isActive])
+}
+
+model Coupon {
+  id                   String       @id @default(cuid())
+  code                 String       @unique
+  discountType         DiscountType
+  discountValue        Int          // Percent (1-100) or paise/cents
+  maxRedemptions       Int?
+  redeemedCount        Int          @default(0)
+  applicableProductIds String[]     // Empty = valid for all products
+  validFrom            DateTime     @default(now())
+  validUntil           DateTime?
+  isActive             Boolean      @default(true)
+  createdAt            DateTime     @default(now())
+  updatedAt            DateTime     @updatedAt
+
+  subscriptions        Subscription[]
+}
+
+// ============================================================================
+// 3. SUBSCRIPTIONS, PAYMENTS, WEBHOOKS & GST INVOICING
+// ============================================================================
+
+model Subscription {
+  id                 String             @id @default(cuid())
+  userId             String
+  productId          String
+  planId             String
+  couponId           String?
+  status             SubscriptionStatus @default(TRIALING)
+  provider           PaymentProvider    @default(RAZORPAY)
+  providerSubId      String?            @unique
+  currency           Currency           @default(INR)
+  currentPeriodStart DateTime
+  currentPeriodEnd   DateTime
+  trialEndsAt        DateTime?
+  cancelAtPeriodEnd  Boolean            @default(false)
+  pausedAt           DateTime?
+  cancelledAt        DateTime?
+  gracePeriodEndsAt  DateTime?
+  dunningAttempts    Int                @default(0)
+  lastDunningAt      DateTime?
+  metadata           Json?
+  createdAt          DateTime           @default(now())
+  updatedAt          DateTime           @updatedAt
+
+  user     User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  product  Product   @relation(fields: [productId], references: [id])
+  plan     Plan      @relation(fields: [planId], references: [id])
+  coupon   Coupon?   @relation(fields: [couponId], references: [id])
+  payments Payment[]
+  invoices Invoice[]
+
+  @@index([userId, status])
+  @@index([productId, status])
+  @@index([currentPeriodEnd, status])
+}
+
+model Payment {
+  id                String          @id @default(cuid())
+  userId            String
+  subscriptionId    String?
+  invoiceId         String?
+  provider          PaymentProvider
+  providerPaymentId String?         @unique
+  providerOrderId   String?
+  amount            Int             // Smallest currency unit (paise/cents)
+  currency          Currency
+  status            PaymentStatus   @default(PENDING)
+  refundedAmount    Int             @default(0)
+  failureReason     String?
+  metadata          Json?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+
+  user         User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription Subscription? @relation(fields: [subscriptionId], references: [id])
+  invoice      Invoice?      @relation(fields: [invoiceId], references: [id])
+
+  @@index([userId, status])
+  @@index([createdAt])
+}
+
+model WebhookEvent {
+  id           String          @id @default(cuid())
+  provider     PaymentProvider
+  eventId      String
+  eventType    String
+  payload      Json
+  status       WebhookStatus   @default(PROCESSED)
+  errorMessage String?
+  processedAt  DateTime        @default(now())
+  createdAt    DateTime        @default(now())
+
+  @@unique([provider, eventId])
+  @@index([createdAt])
+}
+
+model Invoice {
+  id                     String        @id @default(cuid())
+  invoiceNumber          String        @unique
+  userId                 String
+  subscriptionId         String?
+  agencyProjectId        String?
+  milestoneId            String?
+  type                   InvoiceType
+  status                 InvoiceStatus @default(ISSUED)
+  currency               Currency      @default(INR)
+  subtotal               Int
+  discountAmount         Int           @default(0)
+  cgstAmount             Int           @default(0)
+  sgstAmount             Int           @default(0)
+  igstAmount             Int           @default(0)
+  totalAmount            Int
+  customerGstin          String?
+  customerBillingAddress Json?
+  lineItems              Json          // Array of { description, qty, unitPrice, total }
+  pdfStorageKey          String?
+  issuedAt               DateTime      @default(now())
+  dueAt                  DateTime?
+  paidAt                 DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  user          User              @relation(fields: [userId], references: [id], onDelete: Cascade)
+  subscription  Subscription?     @relation(fields: [subscriptionId], references: [id])
+  agencyProject AgencyProject?    @relation(fields: [agencyProjectId], references: [id])
+  milestone     ProjectMilestone? @relation(fields: [milestoneId], references: [id])
+  payments      Payment[]
+
+  @@index([userId, status])
+  @@index([issuedAt])
+}
+
+model TaxSettings {
+  id             String   @id @default("default")
+  companyName    String   @default("Avaialable.com")
+  gstin          String?
+  pan            String?
+  address        Json?
+  stateCode      String   @default("07") // e.g., "07" Delhi, "27" Maharashtra
+  cgstRateBps    Int      @default(900)  // 9.00%
+  sgstRateBps    Int      @default(900)  // 9.00%
+  igstRateBps    Int      @default(1800) // 18.00%
+  invoicePrefix  String   @default("AVA")
+  nextInvoiceSeq Int      @default(1)
+  updatedAt      DateTime @updatedAt
+}
+
+// ============================================================================
+// 4. AGENCY CRM: LEADS, QUOTES, PROJECTS, MILESTONES & FILES
+// ============================================================================
+
+model Lead {
+  id              String     @id @default(cuid())
+  name            String
+  email           String
+  phoneEncrypted  String?    // AES-256-GCM encrypted
+  companyName     String?
+  serviceType     String     // website, webapp, android, ai, other
+  budgetRange     String?
+  message         String?
+  status          LeadStatus @default(NEW)
+  assignedStaffId String?
+  source          String     @default("website")
+  internalNotes   String?
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
+
+  assignedStaff User?   @relation("StaffAssignedLeads", fields: [assignedStaffId], references: [id])
+  quotes        Quote[]
+
+  @@index([status, assignedStaffId])
+  @@index([createdAt])
+}
+
+model Quote {
+  id           String      @id @default(cuid())
+  leadId       String?
+  userId       String?
+  createdById  String
+  title        String
+  scopeSummary String
+  currency     Currency    @default(INR)
+  totalAmount  Int
+  lineItems    Json        // Array of { title, description, amount }
+  status       QuoteStatus @default(DRAFT)
+  validUntil   DateTime?
+  acceptedAt   DateTime?
+  createdAt    DateTime    @default(now())
+  updatedAt    DateTime    @updatedAt
+
+  lead      Lead?          @relation(fields: [leadId], references: [id])
+  user      User?          @relation("CustomerQuotes", fields: [userId], references: [id])
+  createdBy User           @relation("CreatedQuotes", fields: [createdById], references: [id])
+  project   AgencyProject?
+
+  @@index([userId, status])
+}
+
+model AgencyProject {
+  id              String        @id @default(cuid())
+  userId          String
+  quoteId         String?       @unique
+  assignedStaffId String?
+  title           String
+  description     String?
+  status          ProjectStatus @default(DISCOVERY)
+  startDate       DateTime?
+  targetEndDate   DateTime?
+  createdAt       DateTime      @default(now())
+  updatedAt       DateTime      @updatedAt
+
+  user          User               @relation("CustomerProjects", fields: [userId], references: [id], onDelete: Cascade)
+  quote         Quote?             @relation(fields: [quoteId], references: [id])
+  assignedStaff User?              @relation("StaffAssignedProjects", fields: [assignedStaffId], references: [id])
+  milestones    ProjectMilestone[]
+  files         ProjectFile[]
+  invoices      Invoice[]
+
+  @@index([userId, status])
+  @@index([assignedStaffId])
+}
+
+model ProjectMilestone {
+  id          String          @id @default(cuid())
+  projectId   String
+  title       String
+  description String?
+  amount      Int
+  currency    Currency        @default(INR)
+  status      MilestoneStatus @default(PENDING)
+  dueDate     DateTime?
+  completedAt DateTime?
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+
+  project  AgencyProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  invoices Invoice[]
+
+  @@index([projectId, status])
+}
+
+model ProjectFile {
+  id           String   @id @default(cuid())
+  projectId    String
+  uploadedById String
+  fileName     String
+  storageKey   String
+  mimeType     String
+  sizeBytes    Int
+  createdAt    DateTime @default(now())
+
+  project    AgencyProject @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  uploadedBy User          @relation(fields: [uploadedById], references: [id])
+
+  @@index([projectId])
+}
+
+// ============================================================================
+// 5. SUPPORT TICKETS, NOTIFICATIONS, EMAILS, AUDIT LOGS & SETTINGS
+// ============================================================================
+
+model SupportTicket {
+  id              String         @id @default(cuid())
+  userId          String
+  assignedStaffId String?
+  productId       String?
+  subject         String
+  status          TicketStatus   @default(OPEN)
+  priority        TicketPriority @default(MEDIUM)
+  createdAt       DateTime       @default(now())
+  updatedAt       DateTime       @updatedAt
+
+  user          User            @relation("CustomerTickets", fields: [userId], references: [id], onDelete: Cascade)
+  assignedStaff User?           @relation("StaffAssignedTickets", fields: [assignedStaffId], references: [id])
+  product       Product?        @relation(fields: [productId], references: [id])
+  messages      TicketMessage[]
+
+  @@index([userId, status])
+  @@index([assignedStaffId, status])
+}
+
+model TicketMessage {
+  id             String   @id @default(cuid())
+  ticketId       String
+  senderId       String
+  body           String
+  isInternalNote Boolean  @default(false)
+  attachments    Json?    // Array of { fileName, storageKey, mimeType, sizeBytes }
+  createdAt      DateTime @default(now())
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender User          @relation(fields: [senderId], references: [id])
+
+  @@index([ticketId, createdAt])
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  title     String
+  body      String
+  link      String?
+  isRead    Boolean   @default(false)
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, isRead, createdAt])
+}
+
+model EmailLog {
+  id          String      @id @default(cuid())
+  userId      String?
+  toEmail     String
+  templateKey String
+  subject     String
+  payload     Json
+  status      EmailStatus @default(QUEUED)
+  attempts    Int         @default(0)
+  lastError   String?
+  nextRetryAt DateTime?
+  sentAt      DateTime?
+  createdAt   DateTime    @default(now())
+
+  user User? @relation(fields: [userId], references: [id])
+
+  @@index([status, nextRetryAt])
+}
+
+model EmailTemplate {
+  id        String   @id @default(cuid())
+  key       String   @unique
+  name      String
+  subject   String
+  htmlBody  String
+  isActive  Boolean  @default(true)
+  updatedAt DateTime @updatedAt
+}
+
+model Announcement {
+  id          String    @id @default(cuid())
+  title       String
+  body        String
+  targetRole  Role?
+  isActive    Boolean   @default(true)
+  publishedAt DateTime  @default(now())
+  expiresAt   DateTime?
+  createdAt   DateTime  @default(now())
+}
+
+model AuditLog {
+  id               String   @id @default(cuid())
+  actorId          String?
+  impersonatedById String?
+  requestId        String?
+  action           String   // e.g., "USER_IMPERSONATED", "SUBSCRIPTION_CANCELLED", "PAYMENT_VERIFIED"
+  entityType       String
+  entityId         String?
+  ipAddress        String?
+  userAgent        String?
+  metadata         Json?
+  createdAt        DateTime @default(now())
+
+  actor          User? @relation("AuditActor", fields: [actorId], references: [id])
+  impersonatedBy User? @relation("AuditImpersonator", fields: [impersonatedById], references: [id])
+
+  @@index([actorId, createdAt])
+  @@index([entityType, entityId])
+  @@index([createdAt])
+}
+
+model SystemSetting {
+  id          String   @id @default(cuid())
+  key         String   @unique // e.g., "maintenance_mode", "feature_flags"
+  value       Json
+  updatedById String?
+  updatedAt   DateTime @updatedAt
+}
