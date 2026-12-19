@@ -1,9 +1,14 @@
+const path = require("node:path");
+
+const projectRoot = path.resolve(__dirname);
+
 module.exports = {
   apps: [
     {
       name: "ad-api",
-      script: "backend/dist-server/server/src/index.js",
-      node_args: "--env-file=backend/.env",
+      cwd: projectRoot,
+      script: "dist-server/server/src/index.js",
+      node_args: "--env-file=.env",
       instances: 1,
       exec_mode: "fork",
       autorestart: true,
